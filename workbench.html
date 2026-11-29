@@ -3249,9 +3249,11 @@ const QC = (function(){
   // v2.0：整条命不中时再算「最长公共连续片段」，覆盖依据 60% 以上记为近似命中——
   //       识别稿的同音错字、漏字会让逐字比对整条崩掉，这一档把「疑似识别误差/轻微改写」
   //       与「真的改写」分开。近似命中仍不算合格：不进「可直接建单」，只进「需人工确认」。
+  // v3.5 修正：原来只回 b 侧起点，调用点却都按 a 侧用（近似命中的「最接近原文」因此切错位置）。
+  // 现在同时回两侧：ai = a 中起点，bi = b 中起点。
   function longestCommonBlock(a, b){
-    if (!a || !b) return {len: 0, bi: 0};
-    let best = 0, bestB = 0;
+    if (!a || !b) return {len: 0, ai: 0, bi: 0};
+    let best = 0, bestA = 0, bestB = 0;
     let prev = new Array(b.length + 1).fill(0);
     for (let i = 1; i <= a.length; i++){
       const cur = new Array(b.length + 1).fill(0);
@@ -3259,12 +3261,12 @@ const QC = (function(){
         if (a[i - 1] === b[j - 1]){
           const v = prev[j - 1] + 1;
           cur[j] = v;
-          if (v > best){ best = v; bestB = j - v; }
+          if (v > best){ best = v; bestA = i - v; bestB = j - v; }
         }
       }
       prev = cur;
     }
-    return {len: best, bi: bestB};
+    return {len: best, ai: bestA, bi: bestB};
   }
 
   // 最长公共子序列（LCS）长度，用作「近似命中」的覆盖量。
@@ -3297,7 +3299,7 @@ const QC = (function(){
     return rows.map(r => {
       const quote = String(r["原文依据"] || "").trim();
       const parts = quote.split(/[｜＋+]/).map(p => p.trim()).filter(Boolean);
-      if (!parts.length) return {编号: r["编号"], quote: quote, hit: false, near: false, diff: 0, best: "", checkable: false, asr: asrNorm};
+      if (!parts.length) return {编号: r["编号"], quote: quote, hit: false, near: false, diff: 0, best: "", diffParts: [], checkable: false, asr: asrNorm};
       const norm = s => opts.normalize === false ? String(s) : squeeze(s);
       // v2.0：依据若是从转录整行抄来的「王睿：……」，前缀要与正文一样剥掉，
 // 否则正文剥了、依据没剥，整条就命不中——那是格式不对称，不是依据被改写。
@@ -3307,7 +3309,7 @@ const QC = (function(){
         return norm(stripAsr(s));
       });
       const ok = cleaned.every(c => body.includes(c));
-      let near = false, diff = 0, best = "";
+      let near = false, diff = 0, best = "", diffParts = [];
       if (!ok && body){
         const q = cleaned.join("");
         const need = Math.max(2, Math.ceil(q.length * 0.6));
@@ -3316,10 +3318,14 @@ const QC = (function(){
           near = true;
           diff = q.length - cover;
           const m = longestCommonBlock(body, q);
-          best = body.slice(Math.max(0, m.bi - 4), m.bi + m.len + 4);
+          // 窗口 ±8：整行定位曾引入转义问题，这里保守取窗口，片段只报窗口内差异
+          best = body.slice(Math.max(0, m.ai - 8), m.ai + Math.max(m.len, q.length) + 8);
+          // v3.5：与「最接近的原文」做字符级对齐，给出到底缺/多了哪几个字（两侧都已归一化）
+          diffParts = charDiff(q, best);
         }
       }
-      return {编号: r["编号"], quote: quote, hit: ok, near: near, diff: diff, best: best, checkable: true, asr: asrNorm};
+      return {编号: r["编号"], quote: quote, hit: ok, near: near, diff: diff,
+              best: best, diffParts: diffParts, checkable: true, asr: asrNorm};
     });
   }
 
@@ -3817,7 +3823,7 @@ const QC = (function(){
     const blk = longestCommonBlock(best.line.norm, q);
     const lev = levRatio(q, best.line.norm);
     return {line: best.i + 1, speaker: best.line.speaker || "未标注",
-            off: Math.max(0, blk.bi), cover: best.cover,
+            off: Math.max(0, blk.ai), cover: best.cover,
             ratio: Math.round(best.cover / q.length * 100) / 100,
             lev: lev, diff: lev < 0.999 ? charDiff(q, best.line.norm) : [],
             fp: fnv1a(best.line.norm), text: best.line.text};
@@ -3949,7 +3955,7 @@ const QC = (function(){
                          quote: String(r["原文依据"] || "")},
               readiness: readiness(ctx.items[i])};
     });
-    return {schema: "meeting-todo-qc/receipt@1", tool: "会议待办质检器 v3.4",
+    return {schema: "meeting-todo-qc/receipt@1", tool: "会议待办质检器 v3.5",
             generated_at: new Date().toISOString(),
             transcript: {chars: keepChars(ctx.raw).length, lines: ls.length,
                          fp: fnv1a(ls.map(l => l.norm).join(""))},
@@ -4088,7 +4094,11 @@ function render(ctx){
       const cls = !q.checkable ? "v-warn" : (q.hit ? "v-ok" : (q.near ? "v-warn" : "v-bad"));
       const txt = !q.checkable ? "不可检" : (q.hit ? "命中" : (q.near ? "近似 · 差 " + q.diff + " 字" : "不匹配"));
       h += '<tr><td class="num">' + esc(q["编号"]) + '</td><td><span class="' + cls + '">' + txt + '</span></td><td>' +
-           esc(q.quote || "—") + (q.near && q.best ? '<div class="near-hint">最接近的原文：' + esc(q.best) + '</div>' : "") + '</td></tr>';
+           esc(q.quote || "—") +
+           (q.near && q.diffParts && q.diffParts.length
+             ? '<div class="near-hint">' + q.diffParts.map(dp => dp.op + '「' + esc(dp.text) + '」').join('，') + '</div>'
+             : "") +
+           (q.near && q.best ? '<div class="near-hint">最接近的原文：' + esc(q.best) + '</div>' : "") + '</td></tr>';
     });
     h += '</tbody></table>';
     if (!ctx.checkable) h += '<p class="note alert">没有可检依据：待办表缺「原文依据」列或全为空。这不是「全部不匹配」，是「无法检查」。</p>';

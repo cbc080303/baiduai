@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A4 打印边距标尺 · 会议待办质检器</title>
+<style>
+:root{
+  --m-t:15mm; --m-r:15mm; --m-b:15mm; --m-l:15mm;
+  --paper-w:210mm; --paper-h:296.9mm;
+  --ink:#182230; --muted:#5d6b80; --faint:#8b97a8;
+  --line:#dbe3ee; --accent:#0b6bcb; --accent-soft:#e8f1fc;
+  --grid-major:rgba(66,108,155,.55); --grid-minor:rgba(124,158,197,.36);
+  --safe:#d92d20; --cal:#0b6bcb;
+  --zoom:1;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font:14px/1.65 "Microsoft YaHei","PingFang SC","Hiragino Sans GB",system-ui,sans-serif;
+  color:var(--ink); background:#eff3f8;
+  -webkit-print-color-adjust:exact; print-color-adjust:exact;
+}
+/* ================= 屏幕侧控制条（打印时整体隐藏） ================= */
+.bar{position:sticky;top:0;z-index:10;background:#fff;border-bottom:1px solid var(--line);
+  padding:10px 16px;display:flex;flex-wrap:wrap;gap:10px 20px;align-items:center;
+  box-shadow:0 1px 3px rgba(24,34,48,.06)}
+.bar h1{font-size:15px;margin:0;font-weight:700;letter-spacing:.2px}
+.bar .sub{font-size:12px;color:var(--muted)}
+.grp{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
+.grp > b{color:var(--ink);font-weight:600}
+.fld{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
+.fld input{width:3.8em;min-height:30px;padding:4px 6px;text-align:right}
+.sep{font-size:12px;color:#8b97a8}
+button{font:inherit;font-size:12.5px;padding:5px 11px;border-radius:7px;border:1px solid var(--line);
+  background:#fff;color:var(--ink);cursor:pointer;min-height:32px}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:#0a4d94;font-weight:600}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.primary:hover{background:#0a5cb0;color:#fff}
+input[type=text],input[type=number]{font:inherit;font-size:12.5px;padding:5px 8px;border:1px solid var(--line);
+  border-radius:7px;min-height:32px;width:7.6em}
+.saved{font-size:12px;color:#0f7b46;opacity:0;transition:opacity .25s}
+.saved.on{opacity:1}
+/* ================= 纸张 ================= */
+.stage{padding:18px 12px 40px}
+.sheet{position:relative;width:var(--paper-w);height:var(--paper-h);background:#fff;overflow:hidden;
+  margin:0 auto 20px;box-shadow:0 3px 14px rgba(24,34,48,.13);zoom:var(--zoom);break-after:page}
+.sheet:last-of-type{break-after:auto}
+.grid{position:absolute;inset:0;
+  background-image:
+    repeating-linear-gradient(to right, var(--grid-major) 0 .18mm, transparent .18mm 10mm),
+    repeating-linear-gradient(to bottom, var(--grid-major) 0 .18mm, transparent .18mm 10mm),
+    repeating-linear-gradient(to right, var(--grid-minor) 0 .1mm, transparent .1mm 5mm),
+    repeating-linear-gradient(to bottom, var(--grid-minor) 0 .1mm, transparent .1mm 5mm)}
+.ticks{position:absolute;inset:0;pointer-events:none}
+.tk{position:absolute;top:.7mm;font-size:5pt;line-height:1;color:#4b6d90;transform:translateX(-50%)}
+.tk.major{font-size:6.5pt;font-weight:700;color:#1d3f63}
+.tk-y{position:absolute;left:.9mm;font-size:5pt;line-height:1;color:#4b6d90}
+.tk-y.major{font-size:6.5pt;font-weight:700;color:#1d3f63}
+.safe{position:absolute;inset:var(--m-t) var(--m-r) var(--m-b) var(--m-l);border:.35mm solid var(--safe)}
+.safe .lbl{position:absolute;top:0;right:0;transform:translateY(-104%);font-size:5.5pt;line-height:1.35;
+  color:#fff;background:var(--safe);padding:.4mm 1.4mm;white-space:nowrap}
+.cal{position:absolute;left:18mm;top:52mm;width:100mm;height:2.2mm;background:var(--cal)}
+.cal::before,.cal::after{content:"";position:absolute;top:-1.7mm;width:.4mm;height:5.6mm;background:var(--cal)}
+.cal::before{left:0}
+.cal::after{right:0}
+.cal .cap{position:absolute;top:3.2mm;left:0;font-size:5.5pt;color:var(--cal);white-space:nowrap;line-height:1.3}
+.pg{position:absolute;right:6mm;bottom:4mm;font-size:5.5pt;color:#7e8ea1;letter-spacing:.05em}
+/* 记录卡（第 2 页，居内，不贴边，四周仍可读距离） */
+.rec{position:absolute;left:40mm;top:96mm;width:130mm;padding:6mm 7mm 5mm;background:#fff;
+  border:.35mm solid #2b3138;border-radius:1.2mm;font-size:8pt;line-height:2;color:#111}
+.rec h2{margin:0 0 2mm;font-size:9.5pt;letter-spacing:.03em}
+.rec .meta{display:flex;gap:5mm;flex-wrap:wrap;margin-bottom:1mm}
+.rec .fill{display:inline-block;border-bottom:.22mm solid #444;min-width:16mm;height:4.2mm;vertical-align:-1.2mm}
+.rec .step{font-weight:700;margin-top:2mm}
+.rec .row{display:flex;gap:6mm;flex-wrap:wrap}
+.rec .tip{font-size:6.5pt;color:#555;line-height:1.55;margin-top:2.5mm}
+/* ================= 屏幕侧说明（打印隐藏） ================= */
+.tips{max-width:960px;margin:0 auto;padding:0 16px 48px;color:var(--muted);font-size:13px}
+.tips h2{font-size:14px;color:var(--ink);margin:22px 0 8px}
+.tips ol{margin:0;padding-left:22px}
+.tips li{margin:4px 0}
+.tips code{background:#fff;border:1px solid var(--line);border-radius:5px;padding:1px 5px;font-size:12px}
+.tips .warn{background:#fff7e8;border:1px solid #f0d59a;border-radius:8px;padding:10px 14px;color:#6b4c12;margin-top:12px}
+/* ================= 打印 ================= */
+@page{size:A4;margin:0}
+@media print{
+  body{background:#fff}
+  .bar,.tips,.saved{display:none !important}
+  .stage{padding:0}
+  .sheet{box-shadow:none;margin:0;zoom:1 !important;break-after:page}
+  .sheet:last-of-type{break-after:auto}
+}
+</style>
+</head>
+<body>
+
+<div class="bar screen-only">
+  <h1>A4 打印边距标尺</h1>
+  <span class="sub">量打印机不可打印区与版式边距，量完在第 2 页记录卡上手写</span>
+
+  <div class="grp">
+    <b>红框四边</b>
+    <label class="fld">上<input type="number" id="in-t" min="0" max="60" step="0.5" value="15" aria-label="上边距 mm"></label>
+    <label class="fld">右<input type="number" id="in-r" min="0" max="60" step="0.5" value="15" aria-label="右边距 mm"></label>
+    <label class="fld">下<input type="number" id="in-b" min="0" max="60" step="0.5" value="15" aria-label="下边距 mm"></label>
+    <label class="fld">左<input type="number" id="in-l" min="0" max="60" step="0.5" value="15" aria-label="左边距 mm"></label>
+    <span class="sep">mm</span>
+  </div>
+
+  <div class="grp">
+    <b>预设</b>
+    <button type="button" data-target="10" aria-pressed="false">10</button>
+    <button type="button" data-target="15" aria-pressed="true">15</button>
+    <button type="button" data-target="20" aria-pressed="false">20</button>
+    <button type="button" data-target="25" aria-pressed="false">25</button>
+  </div>
+
+  <div class="grp">
+    <b>图层</b>
+    <button type="button" id="tg-grid" aria-pressed="true">网格</button>
+    <button type="button" id="tg-ticks" aria-pressed="true">刻度</button>
+    <button type="button" id="tg-safe" aria-pressed="true">红框</button>
+  </div>
+
+  <div class="grp">
+    <b>打印机</b>
+    <input type="text" id="in-printer" placeholder="型号 / 纸盒" aria-label="打印机型号与纸盒">
+    <b>日期</b>
+    <input type="text" id="in-date" placeholder="2026-11-29" aria-label="日期">
+    <span class="saved" id="saved">已保存到本机</span>
+  </div>
+
+  <div class="grp">
+    <b>导出红框参数</b>
+    <button type="button" id="btn-json">JSON</button>
+    <button type="button" id="btn-css">CSS</button>
+    <button type="button" id="btn-copy">复制 CSS</button>
+  </div>
+
+  <button type="button" class="primary" id="btn-print">打印（Ctrl+P）</button>
+  <button type="button" id="btn-reset">清空记录</button>
+</div>
+
+<div class="stage">
+  <section class="sheet" aria-label="第 1 页 基准页">
+    <div class="grid" data-layer="grid"></div>
+    <div class="ticks" data-layer="ticks">
+      <div class="ticks-x" id="ticks-x"></div>
+      <div class="ticks-y" id="ticks-y"></div>
+    </div>
+    <div class="safe" data-layer="safe"><span class="lbl" id="safe-lbl">红框 上15 右15 下15 左15 mm</span></div>
+    <div class="cal"><span class="cap">100 mm 校验段：纸上量到的若不足 100 mm，说明打印缩放不是 100%</span></div>
+    <div class="pg">P1 · 基准页</div>
+  </section>
+
+  <section class="sheet" aria-label="第 2 页 记录页">
+    <div class="grid" data-layer="grid"></div>
+    <div class="ticks" data-layer="ticks">
+      <div class="ticks-x" id="ticks-x2"></div>
+      <div class="ticks-y" id="ticks-y2"></div>
+    </div>
+    <div class="safe" data-layer="safe"><span class="lbl" id="safe-lbl2">红框 上15 右15 下15 左15 mm</span></div>
+    <div class="rec" id="rec">
+      <h2>打印边距实测记录</h2>
+      <div class="meta">
+        <span>打印机 / 纸盒：<span class="fill" id="rec-printer"></span></span>
+        <span>日期：<span class="fill" id="rec-date"></span></span>
+      </div>
+      <div class="step">第一步 · 归零基准（对话框边距＝无、缩放 100%、关页眉页脚）</div>
+      <div class="row">
+        <span>上 <span class="fill"></span> mm</span>
+        <span>下 <span class="fill"></span> mm</span>
+        <span>左 <span class="fill"></span> mm</span>
+        <span>右 <span class="fill"></span> mm</span>
+      </div>
+      <div class="step">第二步 · 红框四边 上<span id="rec-target-t">15</span> / 右<span id="rec-target-r">15</span> / 下<span id="rec-target-b">15</span> / 左<span id="rec-target-l">15</span> mm 是否达标</div>
+      <div class="row">
+        <span>上 <span class="fill"></span> mm</span>
+        <span>下 <span class="fill"></span> mm</span>
+        <span>左 <span class="fill"></span> mm</span>
+        <span>右 <span class="fill"></span> mm</span>
+      </div>
+      <div class="row">
+        <span>最右内容距纸边 <span class="fill"></span> mm（应 ≥ 右边距 <span id="rec-target2">15</span>）</span>
+      </div>
+      <div class="step">第三步 · 一致性</div>
+      <div class="row">
+        <span>首页与第 2 页边距：一致 / 不一致</span>
+        <span>读数人：<span class="fill"></span></span>
+      </div>
+      <p class="tip">本框只用于手写记录，不参与距离测量。读数时从纸边垂直量到网格线，含边框本身约 0.2 mm。<br>
+        喷墨机下边距常比其它三边大（常见 9–12 mm），激光多为 4–5 mm；换机器或换纸盒必须重测。</p>
+    </div>
+    <div class="pg">P2 · 记录页</div>
+  </section>
+</div>
+
+<div class="tips screen-only">
+  <h2>三步用法</h2>
+  <ol>
+    <li><b>归零</b>：打印对话框里「边距」选<code>无</code>，「缩放」<code>100%</code>（或「默认」），取消<code>页眉和页脚</code>，纸张 A4，纸盒装 A4 纸。打出来量四边白条 = 这台打印机的<b>不可打印区</b>，记进第 2 页第一步。</li>
+    <li><b>测目标</b>：把上面「红框四边」设成实际版式用的值（默认四边 15 mm；上下 15、左右 18 这类混排直接改四个输入框），再打一次。红框就是目标线，量红框到纸边；红框读数若比目标大，差值就是刚量的硬件边距在起作用。</li>
+    <li><b>看一致性</b>：第 1 页与第 2 页分别量同一侧，首页与后续页边距不一致在喷墨机上很常见，差 2 mm 以上就要在版式里避开下边距。</li>
+  </ol>
+
+  <h2>读数口径</h2>
+  <ol>
+    <li>垂直看纸面量，别斜着拍；用带 mm 刻度的钢尺或三角尺，最小 1 mm。</li>
+    <li>量「纸边 → 网格线」而不是「纸边 → 文字」，文字本身有行高，误差大。</li>
+    <li>同一侧量三点（两端 + 中段）取最大值，纸张走偏会让左右差 1–2 mm。</li>
+    <li>PDF 里的白边只代表 <code>@page</code> 的设置，不代表纸面；两者差值就是硬件边距，不是 bug。</li>
+  </ol>
+
+  <h2>导出红框参数</h2>
+  <ol>
+    <li><b>JSON</b>：四边值、mm 单位、是否等边、内框尺寸（210−左−右 × 297−上−下）、打印机与日期，外加一段 CSS 文本。</li>
+    <li><b>CSS</b>：可直接粘进被测文档的 <code>--m-*</code> 变量与 <code>@page</code>。注意这是给被测文档的，<b>别套到本标尺页</b>——它必须 <code>@page margin:0</code> 才能满幅量。</li>
+    <li>复制键走 <code>navigator.clipboard</code>，<code>file://</code> 下被拦时回落 <code>execCommand</code>；两条都失败就用「CSS」下载。</li>
+  </ol>
+
+  <div class="warn">
+    <b>会毁掉读数的四件事</b>：缩放不是 100%（先跑一次 100 mm 校验段）；纸盒装错纸型（A4 与 Letter 差 18 mm）；开了「适应页面」；双面打印翻面后左右互换还按单面读数套。
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var KEY = "printRuler.v1";
+
+  /* ---------- 刻度：每 10 mm 一个数字，每 50 mm 加粗 ---------- */
+  function buildTicks(xEl, yEl, maxX, maxY){
+    var h = "", mm;
+    for (mm = 10; mm <= maxX; mm += 10){
+      h += '<span class="tk' + (mm % 50 === 0 ? " major" : "") + '" style="left:' + mm + 'mm">' + mm + "</span>";
+    }
+    xEl.innerHTML = h;
+    h = "";
+    for (mm = 10; mm <= maxY; mm += 10){
+      h += '<span class="tk-y' + (mm % 50 === 0 ? " major" : "") + '" style="top:' + mm + 'mm">' + mm + "</span>";
+    }
+    yEl.innerHTML = h;
+  }
+  buildTicks(document.getElementById("ticks-x"), document.getElementById("ticks-y"), 200, 290);
+  buildTicks(document.getElementById("ticks-x2"), document.getElementById("ticks-y2"), 200, 290);
+
+  /* ---------- 红框四边（v1.1：四边独立，支持上下 15 / 左右 18 这类混排） ---------- */
+  var IN = {
+    t: document.getElementById("in-t"), r: document.getElementById("in-r"),
+    b: document.getElementById("in-b"), l: document.getElementById("in-l")
+  };
+  var targetBtns = [].slice.call(document.querySelectorAll("[data-target]"));
+  var PAPER = {w: 210, h: 297};
+
+  function clamp(v, lo, hi){ return Math.min(hi, Math.max(lo, v)); }
+  function num(v, dflt){ var n = parseFloat(v); return isFinite(n) ? n : dflt; }
+
+  function edges(){
+    return {t: num(IN.t.value, 15), r: num(IN.r.value, 15),
+            b: num(IN.b.value, 15), l: num(IN.l.value, 15)};
+  }
+  function label(e){
+    return "红框 上" + e.t + " 右" + e.r + " 下" + e.b + " 左" + e.l + " mm";
+  }
+  function setEdges(e){
+    var t = clamp(num(e.t, 15), 0, 60), r = clamp(num(e.r, 15), 0, 60),
+        b = clamp(num(e.b, 15), 0, 60), l = clamp(num(e.l, 15), 0, 60);
+    document.documentElement.style.setProperty("--m-t", t + "mm");
+    document.documentElement.style.setProperty("--m-r", r + "mm");
+    document.documentElement.style.setProperty("--m-b", b + "mm");
+    document.documentElement.style.setProperty("--m-l", l + "mm");
+    IN.t.value = t; IN.r.value = r; IN.b.value = b; IN.l.value = l;
+    document.getElementById("safe-lbl").textContent = label({t: t, r: r, b: b, l: l});
+    document.getElementById("safe-lbl2").textContent = label({t: t, r: r, b: b, l: l});
+    document.getElementById("rec-target-t").textContent = t;
+    document.getElementById("rec-target-r").textContent = r;
+    document.getElementById("rec-target-b").textContent = b;
+    document.getElementById("rec-target-l").textContent = l;
+    document.getElementById("rec-target2").textContent = r;
+    targetBtns.forEach(function(btn){
+      var m = String(btn.dataset.target);
+      btn.setAttribute("aria-pressed", String(m === String(t) && m === String(r) && m === String(b) && m === String(l)));
+    });
+  }
+  function uniform(mm){ setEdges({t: mm, r: mm, b: mm, l: mm}); save(); }
+
+  targetBtns.forEach(function(b){
+    b.addEventListener("click", function(){ uniform(b.dataset.target); });
+  });
+  ["t", "r", "b", "l"].forEach(function(k){
+    IN[k].addEventListener("input", function(){ setEdges(edges()); save(); });
+    IN[k].addEventListener("change", function(){ setEdges(edges()); save(); });
+  });
+
+  /* ---------- 导出红框参数（v1.1） ---------- */
+  function round1(v){ return Math.round(v * 10) / 10; }
+  function cssText(){
+    var e = edges();
+    return [
+      "/* 被测文档用：不要套到 print-ruler.html 自身（它必须 @page margin:0 才能满幅量） */",
+      ":root{",
+      "  --m-t:" + e.t + "mm; --m-r:" + e.r + "mm; --m-b:" + e.b + "mm; --m-l:" + e.l + "mm;",
+      "}",
+      "@media print{",
+      "  .page-frame{position:absolute;inset:var(--m-t) var(--m-r) var(--m-b) var(--m-l)}",
+      "}",
+      "@page{size:A4;margin:" + e.t + "mm " + e.r + "mm " + e.b + "mm " + e.l + "mm}"
+    ].join("\n");
+  }
+  function buildConfig(){
+    var e = edges();
+    return {
+      tool: "print-ruler",
+      version: "1.1",
+      generated: new Date().toISOString(),
+      unit: "mm",
+      page: {size: "A4", width: PAPER.w, height: PAPER.h},
+      frame: {
+        top: e.t, right: e.r, bottom: e.b, left: e.l,
+        uniform: e.t === e.r && e.r === e.b && e.b === e.l,
+        inset: e.t + "mm " + e.r + "mm " + e.b + "mm " + e.l + "mm",
+        innerBox: {width: round1(PAPER.w - e.l - e.r), height: round1(PAPER.h - e.t - e.b)}
+      },
+      printer: inP.value.trim(),
+      measuredAt: inD.value.trim(),
+      css: cssText()
+    };
+  }
+  function download(name, text, mime){
+    var blob = new Blob([text], {type: mime + ";charset=utf-8"});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(url); a.remove(); }, 1500);
+  }
+  function flash(msg){
+    savedEl.textContent = msg;
+    savedEl.classList.add("on");
+    clearTimeout(timer);
+    timer = setTimeout(function(){
+      savedEl.classList.remove("on");
+      savedEl.textContent = "已保存到本机";
+    }, 1800);
+  }
+  function copyText(text){
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      return navigator.clipboard.writeText(text);
+    }
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.top = "-10em";
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); }catch(e){}
+    ta.remove();
+    return Promise.resolve();
+  }
+
+  /* ---------- 图层开关 ---------- */
+  function toggle(btnId, layer){
+    var btn = document.getElementById(btnId);
+    btn.addEventListener("click", function(){
+      var on = btn.getAttribute("aria-pressed") !== "true";
+      btn.setAttribute("aria-pressed", String(on));
+      [].slice.call(document.querySelectorAll('[data-layer="' + layer + '"]')).forEach(function(el){
+        el.style.display = on ? "" : "none";
+      });
+    });
+  }
+  toggle("tg-grid", "grid");
+  toggle("tg-ticks", "ticks");
+  toggle("tg-safe", "safe");
+
+  /* ---------- 记录：打印前填，预印到记录卡 ---------- */
+  var inP = document.getElementById("in-printer");
+  var inD = document.getElementById("in-date");
+  var savedEl = document.getElementById("saved");
+  var timer = null;
+
+  function paint(){
+    document.getElementById("rec-printer").textContent = inP.value.trim();
+    document.getElementById("rec-date").textContent = inD.value.trim();
+  }
+  function save(){
+    try{
+      localStorage.setItem(KEY, JSON.stringify({
+        printer: inP.value, date: inD.value,
+        edges: edges()
+      }));
+      savedEl.classList.add("on");
+      clearTimeout(timer);
+      timer = setTimeout(function(){ savedEl.classList.remove("on"); }, 1600);
+    }catch(e){ /* file:// 下若禁用存储，静默跳过 */ }
+  }
+  function restore(){
+    var raw = null;
+    try{ raw = localStorage.getItem(KEY); }catch(e){}
+    if (!raw) { inD.value = new Date().toISOString().slice(0, 10); paint(); return; }
+    try{
+      var o = JSON.parse(raw);
+      if (o.printer) inP.value = o.printer;
+      inD.value = o.date || new Date().toISOString().slice(0, 10);
+      if (o.edges && typeof o.edges === "object") {
+        setEdges(o.edges);
+      } else if (o.target) {
+        var mm = parseFloat(o.target);
+        if (isFinite(mm)) setEdges({t: mm, r: mm, b: mm, l: mm});
+      }
+    }catch(e){ inD.value = new Date().toISOString().slice(0, 10); }
+    paint();
+  }
+  inP.addEventListener("input", function(){ paint(); save(); });
+  inD.addEventListener("input", function(){ paint(); save(); });
+
+  document.getElementById("btn-json").addEventListener("click", function(){
+    download("print-ruler.margin.json", JSON.stringify(buildConfig(), null, 2) + "\n", "application/json");
+    flash("已导出 JSON");
+  });
+  document.getElementById("btn-css").addEventListener("click", function(){
+    download("print-ruler.margin.css", cssText() + "\n", "text/css");
+    flash("已导出 CSS");
+  });
+  document.getElementById("btn-copy").addEventListener("click", function(){
+    copyText(cssText()).then(function(){ flash("CSS 已复制"); },
+                             function(){ flash("复制被浏览器拦下，请用导出 CSS"); });
+  });
+
+  document.getElementById("btn-print").addEventListener("click", function(){ window.print(); });
+  document.getElementById("btn-reset").addEventListener("click", function(){
+    inP.value = ""; inD.value = new Date().toISOString().slice(0, 10);
+    setEdges({t: 15, r: 15, b: 15, l: 15}); paint();
+    try{ localStorage.removeItem(KEY); }catch(e){}
+    savedEl.textContent = "已清空";
+    savedEl.classList.add("on");
+    setTimeout(function(){
+      savedEl.textContent = "已保存到本机";
+      savedEl.classList.remove("on");
+    }, 1600);
+  });
+
+  /* ---------- 屏幕预览按容器宽度缩放（打印强制 1） ---------- */
+  function fit(){
+    var paperPx = 210 * (96 / 25.4);
+    var avail = document.documentElement.clientWidth - 24;
+    var z = Math.min(1, avail / paperPx);
+    document.documentElement.style.setProperty("--zoom", z.toFixed(3));
+  }
+  window.addEventListener("resize", fit);
+
+  window.PR = {edges: edges, setEdges: setEdges, cssText: cssText, buildConfig: buildConfig};
+
+  restore();
+  setEdges(edges());   /* 首屏也走一遍，标签与输入框、预设状态才一致 */
+  paint();
+  fit();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会议待办质检器 · 给他人用的入口</title>
+<style>
+:root{--ink:#182230;--muted:#5d6b80;--line:#dfe6f0;--accent:#0b6bcb;--soft:#eef4fc;--bg:#f4f7fb}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.7 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+.wrap{max-width:900px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:21px;margin:0 0 6px}
+.sub{color:var(--muted);font-size:13.5px;margin:0 0 22px}
+h2{font-size:15px;margin:26px 0 10px;padding-left:9px;border-left:3px solid var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.card{display:flex;flex-direction:column;gap:5px;padding:13px 15px;background:#fff;border:1px solid var(--line);
+  border-radius:10px;text-decoration:none;color:inherit;transition:border-color .15s,box-shadow .15s}
+.card:hover{border-color:var(--accent);box-shadow:0 3px 12px rgba(11,107,203,.12)}
+.card b{font-size:14.5px}
+.card .desc{font-size:12.5px;color:var(--muted);line-height:1.6}
+.card code{font-size:11px;color:#7c8ba0;word-break:break-all;background:var(--soft);border-radius:4px;padding:3px 6px}
+.tag{align-self:flex-start;font-size:11px;color:#0a4d94;background:var(--soft);border:1px solid #cfe0f0;border-radius:20px;padding:1px 9px}
+ol,ul{padding-left:22px}
+li{margin:5px 0}
+pre{background:#fff;border:1px solid var(--line);border-radius:9px;padding:12px 14px;overflow-x:auto;font-size:12.5px;line-height:1.6}
+.note{font-size:12.5px;color:var(--muted);margin-top:10px}
+@media print{body{background:#fff}.card{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>会议待办质检器 · 给他人用的入口</h1>
+  <p class="sub">第九届传智杯 · 办公协同与组织效率 ｜ 单人参赛 ｜ 纯前端，打开即用，不用安装、不用注册、不上传数据</p>
+
+  <h2>一、直接打开就能试</h2>
+  <div class="grid">
+      <a class="card" href="use.html" target="_blank" rel="noopener">
+        <span class="tag">打开即用</span>
+        <b>评委入口（3 分钟版）</b>
+        <span class="desc">这是什么 / 三步用起来 / 90 秒自核六步 / 证据在哪 / 边界</span>
+        <code>https://cbc080303.github.io/baiduai/use.html</code>
+      </a>
+      <a class="card" href="index.html" target="_blank" rel="noopener">
+        <span class="tag">打开即用</span>
+        <b>在线演示页</b>
+        <span class="desc">点「载入示例转录」→「核对原文依据」→「查遗漏候选」，当场出结果</span>
+        <code>https://cbc080303.github.io/baiduai/index.html</code>
+      </a>
+      <a class="card" href="workbench.html" target="_blank" rel="noopener">
+        <span class="tag">打开即用</span>
+        <b>完整工作台</b>
+        <span class="desc">可粘自己的转录与待办表；含录音、字幕导入、建单包导出、回执校验</span>
+        <code>https://cbc080303.github.io/baiduai/workbench.html</code>
+      </a>
+      <a class="card" href="print-ruler.html" target="_blank" rel="noopener">
+        <span class="tag">要打印</span>
+        <b>打印边距标尺</b>
+        <span class="desc">量打印机不可打印区与版式边距；红框四边可调、可导出 JSON/CSS</span>
+        <code>https://cbc080303.github.io/baiduai/print-ruler.html</code>
+      </a>
+  </div>
+
+  <h2>二、下载</h2>
+  <div class="grid">
+      <a class="card" href="%E4%BC%9A%E8%AE%AE%E5%BE%85%E5%8A%9E%E8%B4%A8%E6%A3%80%E5%99%A8_%E6%8F%90%E4%BA%A4%E9%99%84%E4%BB%B6%E5%8C%85.zip" download>
+        <span class="tag">90 项</span>
+        <b>提交附件包（推荐）</b>
+        <span class="desc">88 项：报告、语料、CSV、模板、测试、标定脚本、工具页</span>
+        <code>https://cbc080303.github.io/baiduai/%E4%BC%9A%E8%AE%AE%E5%BE%85%E5%8A%9E%E8%B4%A8%E6%A3%80%E5%99%A8_%E6%8F%90%E4%BA%A4%E9%99%84%E4%BB%B6%E5%8C%85.zip</code>
+      </a>
+      <a class="card" href="%E4%BC%9A%E8%AE%AE%E5%BE%85%E5%8A%9E%E8%B4%A8%E6%A3%80_%E6%99%BA%E8%83%BD%E4%BD%93%E5%8C%85.zip" download>
+        <span class="tag">135,884 字节</span>
+        <b>智能体包</b>
+        <span class="desc">15 项：技能 + 工作台 + qc.py/qc_tools.py，可直接装成插件</span>
+        <code>https://cbc080303.github.io/baiduai/%E4%BC%9A%E8%AE%AE%E5%BE%85%E5%8A%9E%E8%B4%A8%E6%A3%80_%E6%99%BA%E8%83%BD%E4%BD%93%E5%8C%85.zip</code>
+      </a>
+      <a class="card" href="00_%E9%99%84%E4%BB%B6%E6%B8%85%E5%8D%95.md" download>
+        <span class="tag">32,708 字节</span>
+        <b>附件清单</b>
+        <span class="desc">每份文件是什么、怎么用、哪版改了什么</span>
+        <code>https://cbc080303.github.io/baiduai/00_%E9%99%84%E4%BB%B6%E6%B8%85%E5%8D%95.md</code>
+      </a>
+  </div>
+
+  <h2>三、三步上手（约 3 分钟）</h2>
+  <ol>
+    <li>打开「在线演示页」→ 点「载入示例转录」→ 点「跑质检」：先看 D 依据回查的四态（命中 / 近似命中 / 不匹配 / 不可检）。</li>
+    <li>打开「完整工作台」→ 粘一段自己的会议转录与待办表 → 看 A 遗漏候选与 C 字段核查；近似命中会直接标出「缺/多」了哪几个字。</li>
+    <li>点「下载建单包」：只导「可直接建单」的条目，列名对齐 teambition / 飞书任务 / 钉钉待办，未入包的逐条给原因。</li>
+  </ol>
+
+  <h2>四、复现（离线）</h2>
+  <pre># 解压提交包后，在解包目录执行
+cp workbench.html 质检工作台.html
+node test_tech.js &amp;&amp; node test_due.js &amp;&amp; node test_deliver.js &amp;&amp; node test_innovate.js
+for f in test_*.js; do node "$f" || echo "FAIL $f"; done
+node calib_real_v2.js      # 223 对真实负例：阈值 ≥0.5 命中应为 0
+python wer.py --selftest   # 语音侧口径自检（需 Python 3，无第三方依赖）</pre>
+  <p class="note">离线跑测试需要 Node；页面本身只要浏览器，不需要 Node。</p>
+
+  <h2>五、边界（先说清楚，省得误会）</h2>
+  <ul>
+      <li>不需要安装、不需要注册、不上传数据：页面全在本机跑，语音识别默认走端上（音频不出本机）。</li>
+      <li>示例语料是合成的（1,211 字），不是真实会议；第 4 组是用户提供的真实内部周会，已脱敏。</li>
+      <li>不主张识别质量优于任何竞品：竞品公开页面未见「同步前是否校验」的说明，这是「未见」不是「没有」。</li>
+      <li>疑似重复阈值 0.5 有 223 对真实负例支撑（0 误报），但没有 gold 正例；双人标注一致率尚未产生。</li>
+  </ul>
+  <p class="note">有问题直接指出即可：能复现的我会修，不能复现的我会说清为什么。</p>
+</div>
+</body>
+</html>
