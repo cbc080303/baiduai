@@ -3949,7 +3949,7 @@ const QC = (function(){
                          quote: String(r["原文依据"] || "")},
               readiness: readiness(ctx.items[i])};
     });
-    return {schema: "meeting-todo-qc/receipt@1", tool: "会议待办质检器 v3.3",
+    return {schema: "meeting-todo-qc/receipt@1", tool: "会议待办质检器 v3.4",
             generated_at: new Date().toISOString(),
             transcript: {chars: keepChars(ctx.raw).length, lines: ls.length,
                          fp: fnv1a(ls.map(l => l.norm).join(""))},
@@ -3961,21 +3961,47 @@ const QC = (function(){
   }
 
   // 回执校验：重算转录指纹与每条依据的定位/指纹，回答「这份表和当初质检的是不是同一份」。
+  // v3.4：先判「这份东西能不能校」，再校。三档致命情形直接给 fatal，不返回看似合格的 0/0/0。
   function verifyReceipt(obj, raw){
+    const SCHEMA = "meeting-todo-qc/receipt@1";
+    const out = {schema: (obj && typeof obj === "object" && obj.schema) || "",
+                 tool: (obj && typeof obj === "object" && obj.tool) || "",
+                 schema_ok: false, fatal: "", quoteMissing: 0,
+                 transcript_fp: "", transcript_ok: null, items: 0, ok: 0, bad: []};
+
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)){
+      out.fatal = "顶层不是 JSON 对象：粘进来的更像数组或字符串，回执应该是「导出质检回执」存下的 .json 对象。";
+      return out;
+    }
+    out.schema_ok = obj.schema === SCHEMA;
+    if (!out.schema_ok){
+      out.fatal = "这不是本工具的回执：schema 是「" + (obj.schema || "（缺失）") + "」，本工具要「" + SCHEMA + "」。"
+        + "请确认粘的是「导出质检回执 .json」的内容，而不是报告、CSV 或别的工具导出的文件。";
+      return out;
+    }
+    const items = Array.isArray(obj.items) ? obj.items : [];
+    if (!items.length){
+      out.fatal = "回执 schema 对，但 items 是空的——没有可核对的条目。若这份回执来自旧版或手工改过，请重新质检后再导出。";
+      return out;
+    }
+
     const ls = splitLines(raw);
     const fp = fnv1a(ls.map(l => l.norm).join(""));
-    const items = Array.isArray(obj && obj.items) ? obj.items : [];
+    out.transcript_fp = fp;
     const bad = [];
     items.forEach(it => {
-      const rec = it.evidence || {};
-      const l = locate(ls, String(rec.quote || it.task || ""));
-      if (!l) bad.push({id: it.id, why: "依据句在这份转录里定位不到"});
+      const rec = (it && it.evidence) || {};
+      if (!String(rec.quote || "").trim()) out.quoteMissing += 1;
+      const l = locate(ls, String(rec.quote || (it && it.task) || ""));
+      if (!l) bad.push({id: it && it.id, why: "依据句在这份转录里定位不到"});
       else if (rec.fp && rec.fp !== l.fp) bad.push({id: it.id, why: "第 " + rec.line + " 句 → 现为第 " + l.line + " 句，内容指纹不一致"});
       else if (Number(rec.line) && Number(rec.line) !== l.line) bad.push({id: it.id, why: "定位从第 " + rec.line + " 句变为第 " + l.line + " 句"});
     });
-    return {transcript_fp: fp,
-            transcript_ok: (obj && obj.transcript && obj.transcript.fp) ? (obj.transcript.fp === fp) : null,
-            items: items.length, ok: items.length - bad.length, bad: bad};
+    out.transcript_ok = (obj.transcript && obj.transcript.fp) ? (obj.transcript.fp === fp) : null;
+    out.items = items.length;
+    out.ok = items.length - bad.length;
+    out.bad = bad;
+    return out;
   }
 
   return {parseRows: parseRows, checkQuotes: checkQuotes, fieldCheck: fieldCheck,
@@ -4502,9 +4528,13 @@ $("result").addEventListener("click", e => {
     const ctx = LAST || collect();
     if (!ctx){ if (out) out.textContent = "校验需要当前的转录原文：先把转录与待办表粘回上面再跑一次，然后回来校验。"; return; }
     const v = QC.verifyReceipt(obj, ctx.raw);
+    if (v.fatal){ if (out) out.textContent = v.fatal; return; }
     let s = "回执 " + v.items + " 条，一致 " + v.ok + " 条，对不上 " + v.bad.length + " 条。转录指纹 " +
       (v.transcript_ok === null ? "回执里没有，跳过" : (v.transcript_ok ? "一致" : "**不一致**（这份转录与回执生成时不是同一份）"));
     if (v.bad.length) s += "\n" + v.bad.map(x => "  #" + x.id + "：" + x.why).join("\n");
+    if (!v.bad.length && v.quoteMissing){
+      s += "\n注意：这 " + v.items + " 条里有 " + v.quoteMissing + " 条没有依据字段（quote 为空），它们只能按任务文本定位，核对强度低于带依据的回执。";
+    }
     if (out) out.textContent = s;
     return;
   }
