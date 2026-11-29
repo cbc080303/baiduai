@@ -296,6 +296,16 @@
     section.out{overflow:visible}
     section.out table{min-width:0}
     tr{page-break-inside:avoid}
+    /* 长表跨页时每页重复表头：打印稿翻页后不用回头找列名 */
+    thead{display:table-header-group}
+    /* 打印稿是报告不是操作界面：结果区的导出按钮条不印出来 */
+    .rcpt-bar{display:none}
+  }
+  /* 窄屏直接打印（手机连打印机 / 手机存 PDF）：auto 布局按内容最小宽度把 6 列表撑到 404px，
+     390 视口下横向溢出 15px。fixed + 任意断词把表压回容器宽；A4（1280）打印不受这条影响 */
+  @media print and (max-width:640px){
+    section.out table{table-layout:fixed;width:100%}
+    section.out th,section.out td{overflow-wrap:anywhere}
   }
   /* 触摸目标修复：复选框本体 18px、label 点击区 ≥24px（触摸环境 44px）
      依据：WCAG 2.2 SC 2.5.8 最小 24×24；与页内 44px 触摸口径一致 */
