@@ -76,6 +76,10 @@
   .classify b{color:var(--ink);font-weight:650}
   .classify .k{color:var(--accent);font-weight:600}
   #import-input{min-height:132px}
+  #clean-panel{margin:10px 0 0;padding:12px 14px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--bg)}
+  #clean-map{display:grid;gap:8px;margin:10px 0}
+  #clean-map label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  #clean-map input{max-width:200px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--card);color:var(--ink);font-size:16px}
   /* 输入区：粘进来先说清“认成了什么”，再让人按下去跑 */
   .peek{margin:8px 0 0;padding-left:10px;border-left:3px solid var(--line-strong);font-size:12.5px;color:var(--muted);line-height:1.7}
   .peek:empty{display:none}
@@ -433,11 +437,20 @@
     <p class="hint">粘贴一段文字、拖入文件、或点「选择文件」（可多选）。系统会自己判断哪份是会议转录、哪份是待办表，放进下面两个框；两份齐了自动跑一遍。人工整理的稿子、录音转写稿、会议纪要都不用手工转换。<b>粘进来不用先想格式</b>——下面会先告诉你它认成了什么。</p>
     <textarea id="import-input" spellcheck="false" placeholder="把会议转录、录音转写稿、或待办表直接粘进这里……"></textarea>
     <p class="peek" id="import-peek" aria-live="polite"></p>
+    <div id="clean-panel" hidden>
+      <p class="hint" id="clean-summary" aria-live="polite"></p>
+      <div id="clean-map"></div>
+      <div class="row">
+        <button class="primary" id="clean-apply">应用清洗</button>
+        <button id="clean-cancel">取消</button>
+      </div>
+    </div>
     <div class="row">
       <button class="primary" id="import-run">分拣并跑</button>
       <button id="import-clip">从剪贴板粘贴</button>
       <button id="import-file">选择文件</button>
       <button id="import-sample">填入示例</button>
+      <button id="import-clean">清洗转写稿</button>
       <button id="import-clear">清空</button>
       <input type="file" id="import-files" accept=".txt,.md,.markdown,.csv,.tsv,.json,.vtt,.srt" multiple hidden>
       <span class="status" id="import-status"></span>
@@ -3185,6 +3198,152 @@ if (typeof module !== "undefined" && module.exports) module.exports = ASR;
 
 <script>
 /*==ENGINE-START==*/
+// ---------- 转写稿清洗（CLEAN）：把「说话人1 + 时间码」的稿子变成可质检的「姓名：内容」
+// 只做确定性替换，不调模型；每条规则可单独关掉；同一份稿跑两遍结果不变（幂等）。
+const CLEAN = (function(){
+  const FILLERS = /^(?:(?:嗯+|啊+|呃+|哦+|唉+)[，,、\s]*|(?:那个|这个|就是说|然后呢|你看|你知道)[，,、\s]*)+/;
+  const STACK = ["常常","刚刚","渐渐","慢慢","天天","人人","处处","个个","种种","纷纷","往往","稍稍","略略","统统","通通","明明","偏偏","恰恰","好好","多多","大大","小小","高高","深深","远远","匆匆"];
+  const RULES = [
+    { key: "time",   name: "剥时间码" },
+    { key: "name",   name: "说话人换真名" },
+    { key: "merge",  name: "合并断行" },
+    { key: "filler", name: "去句首口癖" },
+    { key: "repeat", name: "去识别重复" }
+  ];
+
+  function stripTime(s){
+    let n = 0;
+    // srt/vtt：时间轴前一行是纯序号，一起清（只在稿里确有 --> 时才动，避免误删正文数字行）
+    if (/-->/.test(s)) {
+      s = s.replace(/^[ \t]*\d{1,4}[ \t]*$/gm, function(){ n++; return ""; });
+    }
+    // 字幕时间轴整行：00:00:01,000 --> 00:00:03,000
+    s = s.replace(/^[ \t]*\[?\d{1,2}:\d{2}(?::\d{2})?[,.]\d{1,3}\]?[ \t]*-->[^\n]*$/gm, function(){ n++; return ""; });
+    // 纯时间码行：00:01:23 / [00:01] / 00:01:23 - 00:01:31
+    s = s.replace(/^[ \t]*\[?\d{1,2}:\d{2}(?::\d{2})?\]?[ \t]*(?:[-\u2013\u2014~][ \t]*\[?\d{1,2}:\d{2}(?::\d{2})?\]?)?[ \t]*$/gm, function(){ n++; return ""; });
+    // 行首时间码
+    s = s.replace(/^[ \t]*\[?\d{1,2}:\d{2}(?::\d{2})?\]?[ \t]+/gm, function(){ n++; return ""; });
+    // 行尾时间码
+    s = s.replace(/[ \t]+\[?\d{1,2}:\d{2}(?::\d{2})?\]?[ \t]*$/gm, function(){ n++; return ""; });
+    return { text: s.replace(/\n{3,}/g, "\n\n"), count: n };
+  }
+
+  function detectSpeakers(s){
+    // 同义前缀（说话人 / 发言人 / Speaker）按编号归一：编号相同就是同一个人
+    const seen = {};
+    const re = /(说话人|发言人|SPEAKER|Speaker|speaker)[ \t]*([0-9]{1,2})/g;
+    let m;
+    while ((m = re.exec(String(s || "")))) { seen[m[2]] = true; }
+    return Object.keys(seen).map(function(n){ return "说话人 " + n; }).sort(function(a, b){
+      return parseInt(a.replace(/\D+/g, ""), 10) - parseInt(b.replace(/\D+/g, ""), 10);
+    });
+  }
+
+  function esc(k){ return String(k).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+
+  function applyMap(s, map){
+    let n = 0;
+    Object.keys(map || {}).forEach(function(k){
+      const to = String(map[k] == null ? "" : map[k]).trim();
+      if (!to) return;
+      // 只替换行首的「标签：」，正文里同名的字不动
+      const num = String(k).match(/([0-9]{1,2})[ \t]*$/);
+      const isSpk = /^(说话人|发言人|speaker|Speaker|SPEAKER)/.test(String(k).trim());
+      const re = (num && isSpk)
+        ? new RegExp("^[ \\t]*(?:说话人|发言人|SPEAKER|Speaker|speaker)[ \\t]*" + num[1] + "([ \\t]*[：:])", "gm")
+        : new RegExp("^[ \\t]*" + esc(k) + "([ \\t]*[：:])", "gm");
+      s = s.replace(re, function(all, sep){ n++; return to + sep; });
+    });
+    return { text: s, count: n };
+  }
+
+  function mergeLines(s){
+    const END = /[。！？!?…；;]$/;
+    const LABEL = /^[ \t]*([^：:\s][^：:]{0,15})[：:][ \t]*(.*)$/;
+    const lines = String(s).replace(/\r/g, "").split("\n");
+    const out = [];
+    let n = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      if (!raw.trim()) { out.push(""); continue; }
+      const m = raw.match(LABEL);
+      const who = m ? m[1] : "";
+      const body = (m ? m[2] : raw).trim();
+      const last = out.length ? out[out.length - 1] : "";
+      const lm = last ? last.match(LABEL) : null;
+      const lwho = lm ? lm[1] : "";
+      if (last && who !== "" && who === lwho && !END.test(last)) {
+        const needSpace = /[A-Za-z0-9]$/.test(last) && /^[A-Za-z0-9]/.test(body);
+        out[out.length - 1] = last + (needSpace ? " " : "") + body;
+        n++;
+      } else {
+        out.push(m ? who + "：" + body : body);
+      }
+    }
+    return { text: out.join("\n"), count: n };
+  }
+
+  function dropFillers(s){
+    let n = 0;
+    const lines = String(s).split("\n").map(function(line){
+      const m = line.match(/^([ \t]*)([^：:\n]{1,16}[：:][ \t]*)?([\s\S]*)$/);
+      const head = (m[1] || "") + (m[2] || "");
+      let body = m[3] || "";
+      const before = body;
+      let guard = 0;
+      while (guard++ < 6) {
+        const next = body.replace(FILLERS, "");
+        if (next === body) break;
+        body = next;
+      }
+      if (body !== before) n++;
+      return head + body;
+    });
+    return { text: lines.join("\n"), count: n };
+  }
+
+  function dedupeRepeat(s){
+    let n = 0;
+    const out = String(s).replace(/([\u4e00-\u9fa5]{2,6})\1+/g, function(all, frag){
+      if (STACK.indexOf(frag) >= 0) return all;   // 叠词不动：常常 / 刚刚 / 慢慢
+      n++;
+      return frag;
+    });
+    return { text: out, count: n };
+  }
+
+  function run(raw, opts){
+    opts = opts || {};
+    const on = function(k){ return opts[k] !== false; };
+    const src = String(raw == null ? "" : raw);
+    const speakers = detectSpeakers(src);
+    let s = src;
+    const log = [];
+    let r;
+    if (on("time")) { r = stripTime(s); s = r.text; log.push({ key: "time", name: "剥时间码", count: r.count }); }
+    if (on("name")) {
+      r = applyMap(s, opts.map || {});
+      s = r.text;
+      if (r.count || (opts.map && Object.keys(opts.map).length)) log.push({ key: "name", name: "说话人换真名", count: r.count });
+    }
+    if (on("merge")) { r = mergeLines(s); s = r.text; log.push({ key: "merge", name: "合并断行", count: r.count }); }
+    if (on("filler")) { r = dropFillers(s); s = r.text; log.push({ key: "filler", name: "去句首口癖", count: r.count }); }
+    if (on("repeat")) { r = dedupeRepeat(s); s = r.text; log.push({ key: "repeat", name: "去识别重复", count: r.count }); }
+    s = s.replace(/\n{3,}/g, "\n\n").replace(/[ \t]+$/gm, "").trim();
+    return {
+      text: s,
+      log: log,
+      speakers: speakers,
+      stats: {
+        before: src.length, after: s.length,
+        linesBefore: src.split("\n").length, linesAfter: s.split("\n").length
+      }
+    };
+  }
+
+  return { run: run, detectSpeakers: detectSpeakers, rules: RULES };
+})();
+
 const QC = (function(){
   const MISSING = new Set(["", "待确认", "待补充", "-", "—", "无", "none", "None", "TBD"]);
   const DUE_RE = /(今天|明天|后天|本周[一二三四五六日天]?|下周[一二三四五六日天]?|本周内|下周内|周[一二三四五六日天]|下个月\s*\d{1,2}\s*[号日]|\d{1,2}\s*月\s*\d{1,2}\s*[号日]|\d{1,2}\s*月(上|中|下)?旬?|月底|月初|季度末|评审会前|上线前|放假前|\d+\s*天内)/;
@@ -3449,6 +3608,7 @@ const QC = (function(){
     const ctx = {
       raw: raw, rows: rows, quotes: quotes, names: names, a: a, fields: fields, items: items,
       readiness: rd, soft: softCandidates(rows), normalize: normalize,
+      clean: opts.clean || null,
       preflight: preflight(String(raw || ""), rows, a),
       total: quotes.length, checkable: checkable, uncheckable: quotes.length - checkable,
       hit: quotes.filter(q => q.checkable && q.hit).length
@@ -3546,6 +3706,12 @@ const QC = (function(){
     if (!(ctx.names || []).length) L.push("- 转录缺少「参会人：」行，A 通道未启用：按人切片需要先知道谁在会里。\n");
     L.push("- 「可直接执行」（四要件齐全）与「可直接建单」（能直接建进任务系统）不是一回事，本报告按后者分档。\n");
     L.push("- 不带准确率与 Kappa：样本量不足时不构成统计估计，只有条目级计数。\n");
+    if (ctx.clean && ctx.clean.stats){
+      const _c = ctx.clean;
+      const _rules = (_c.log || []).filter(x => x.count).map(x => x.name + " " + x.count + " 处").join("、") || "无可替换项";
+      const _map = (_c.map && Object.keys(_c.map).length) ? "说话人换名：" + Object.keys(_c.map).map(k => k + "→" + _c.map[k]).join("、") + "。" : "";
+      L.push("- **本次基于清洗后的转录**：" + _c.stats.before + " → " + _c.stats.after + " 字，行 " + _c.stats.linesBefore + " → " + _c.stats.linesAfter + "；规则 " + _rules + "。" + _map + "依据定位与指纹均基于清洗稿；要与原始稿对照，请用原稿另跑一次，两份回执不可互比。\n");
+    }
     L.push("\n## 五、字段来源与可复核回执\n\n");
     L.push(mdTable(["编号", "负责人", "来源", "依据定位", "相似度", "指纹"],
       G2.map(g => ({"编号": g.编号, "负责人": g.负责人 || "—", "来源": g.来源,
@@ -3955,7 +4121,7 @@ const QC = (function(){
                          quote: String(r["原文依据"] || "")},
               readiness: readiness(ctx.items[i])};
     });
-    return {schema: "meeting-todo-qc/receipt@1", tool: "会议待办质检器 v3.5",
+    return {schema: "meeting-todo-qc/receipt@1", tool: "会议待办质检器 v3.6",
             generated_at: new Date().toISOString(),
             transcript: {chars: keepChars(ctx.raw).length, lines: ls.length,
                          fp: fnv1a(ls.map(l => l.norm).join(""))},
@@ -4203,7 +4369,7 @@ function collect(){
   }
   const rows = QC.parseRows(todo);
   if (!rows.length){ $("status").textContent = "待办表读不出任务列，检查表头是否为 编号,任务,负责人,截止时间,约束,原文依据。"; return null; }
-  const ctx = QC.run(raw, todo, {ignoreSpace: $("ignore-space").checked});
+  const ctx = QC.run(raw, todo, {ignoreSpace: $("ignore-space").checked, clean: LAST_CLEAN});
   try {
     ctx.classify = {
       tr: A_CHANNEL.classifyMaterial(raw),
@@ -4213,6 +4379,45 @@ function collect(){
   } catch (e) { ctx.classify = null; }
   return ctx;
 }
+
+// ---------- 转写稿清洗：先看清楚能洗什么，再确认真名，最后写回输入框
+let LAST_CLEAN = null, CLEAN_STATE = null;
+function cleanInputs(list){
+  return (list || []).map(function(s){
+    return '<label><span class="mono">' + esc(s) + '</span> → <input data-spk="' + esc(s) +
+      '" placeholder="真名，留空不改" maxlength="12" aria-label="' + esc(s) + ' 换成"></label>';
+  }).join("");
+}
+$("import-clean").addEventListener("click", function(){
+  const raw = $("import-input").value;
+  if (!raw.trim()){ $("import-status").textContent = "先粘一份转写稿，再点清洗。"; return; }
+  const spk = CLEAN.detectSpeakers(raw);
+  const pre = CLEAN.run(raw, { map: {} });
+  CLEAN_STATE = { raw: raw };
+  $("clean-map").innerHTML = cleanInputs(spk);
+  const parts = pre.log.filter(function(x){ return x.count; }).map(function(x){ return x.name + " " + x.count + " 处"; });
+  $("clean-summary").textContent = "可处理：" + (parts.length ? parts.join("；") : "没有可替换项") +
+    "。字数 " + pre.stats.before + " → " + pre.stats.after + "，行 " + pre.stats.linesBefore + " → " + pre.stats.linesAfter +
+    (spk.length ? "。检测到 " + spk.length + " 个说话人标签，填真名会一并替换。" : "。没有说话人标签，只做格式清洗。");
+  $("clean-panel").hidden = false;
+});
+$("clean-apply").addEventListener("click", function(){
+  if (!CLEAN_STATE) return;
+  const map = {};
+  const inputs = document.querySelectorAll("#clean-map input");
+  for (let i = 0; i < inputs.length; i++){
+    const v = String(inputs[i].value || "").trim();
+    if (v) map[inputs[i].getAttribute("data-spk")] = v;
+  }
+  const out = CLEAN.run(CLEAN_STATE.raw, { map: map });
+  $("import-input").value = out.text;
+  $("import-input").dispatchEvent(new Event("input"));   // 先触发，让输入监听把旧状态清掉
+  LAST_CLEAN = { map: map, log: out.log, stats: out.stats };
+  $("clean-panel").hidden = true;
+  $("import-status").textContent = "已清洗：" + out.stats.before + " → " + out.stats.after + " 字（" +
+    out.stats.linesBefore + " → " + out.stats.linesAfter + " 行），可以点「分拣并跑」。";
+});
+$("clean-cancel").addEventListener("click", function(){ $("clean-panel").hidden = true; });
 
 $("run").addEventListener("click", () => {
   const btn = $("run"), label = btn.textContent;
@@ -4387,6 +4592,7 @@ function importRun(){
 
 let peekTimer = null;
 $("import-input").addEventListener("input", () => {
+  LAST_CLEAN = null;                 // 手一改就作废，报告里不能挂着过期的清洗说明
   if (peekTimer) clearTimeout(peekTimer);
   peekTimer = setTimeout(peekImport, 180);
 });
