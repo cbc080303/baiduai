@@ -80,6 +80,8 @@
   #clean-map{display:grid;gap:8px;margin:10px 0}
   #clean-map label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   #clean-map input{max-width:200px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--card);color:var(--ink);font-size:16px}
+  button.mini{padding:3px 10px;border:1px solid var(--line-strong);border-radius:999px;background:var(--card);color:var(--accent);font-size:13px;line-height:1.6;cursor:pointer}
+  button.mini:hover{border-color:var(--accent)}
   /* 输入区：粘进来先说清“认成了什么”，再让人按下去跑 */
   .peek{margin:8px 0 0;padding-left:10px;border-left:3px solid var(--line-strong);font-size:12.5px;color:var(--muted);line-height:1.7}
   .peek:empty{display:none}
@@ -3507,6 +3509,27 @@ const QC = (function(){
         fix: "比对前去掉时间码、说话人前缀、识别占位与标点；结论「" + verdictCn + "」。" +
              (asrInfo.notes.length ? asrInfo.notes.join("；") : "")});
     }
+    // ---- 格式类提示：能靠清洗解决的，直接在体检里给按钮，不让用户自己猜
+    const _lines = raw.split("\n").filter(l => l.trim());
+    const _tsLines = _lines.filter(l => /^[ \t]*\[?\d{1,2}:\d{2}/.test(l)).length;
+    const _tsRatio = _lines.length ? _tsLines / _lines.length : 0;
+    const _endLines = _lines.filter(l => /[。！？!?…；;]\s*$/.test(l)).length;
+    const _endRatio = _lines.length ? _endLines / _lines.length : 1;
+    if (raw.trim() && _tsRatio > 0.3) {
+      issues.push({level: "info", action: "clean",
+        text: "时间码占了 " + Math.round(_tsRatio * 100) + "% 的行（" + _tsLines + "/" + _lines.length + "）。",
+        fix: "点右侧按钮一次剥掉，再跑依据回查，定位会落在字上而不是时间码上。"});
+    }
+    if (raw.trim() && _lines.length >= 5 && _endRatio < 0.5) {
+      issues.push({level: "info", action: "clean",
+        text: "句末标点只覆盖 " + Math.round(_endRatio * 100) + "% 的行，断句不完整。",
+        fix: "清洗会把同一说话人的断行合并成整句；依据定位的「第几句」才稳定。"});
+    }
+    if (asrInfo && asrInfo.form === "timestamp" && !asrInfo.speaker_lines) {
+      issues.push({level: "warn", action: "clean",
+        text: "只有时间码、没有说话人标签。",
+        fix: "依据定位会退回整段匹配、强度下降；清洗后再补「姓名：」可恢复句级定位。"});
+    }
     if (!rows.length) issues.push({level: "block", text: "待办表没读出任务行。", fix: "表头要有「任务」列；六列顺序不限。"});
     const withQuote = rows.filter(r => String(r["原文依据"] || "").trim()).length;
     if (rows.length && !withQuote) issues.push({level: "block", text: "待办表没有「原文依据」，或这一列全为空。", fix: "补上依据列，否则 D 只能标「不可检」；也可点「载入样例」看标准格式。"});
@@ -4225,7 +4248,11 @@ function render(ctx){
   const iss = (ctx.preflight && ctx.preflight.issues) || [];
   if (iss.length){
     h += '<div class="preflight"><h3>输入体检：' + iss.length + " 项" + '</h3><ul>';
-    iss.forEach(x => { h += '<li><b>' + ({"block": "阻断", "info": "信息"}[x.level] || "提示") + '</b> ' + esc(x.text) + ' <span class="fix">' + esc(x.fix) + '</span></li>'; });
+    iss.forEach(x => {
+      h += '<li><b>' + ({"block": "阻断", "info": "信息"}[x.level] || "提示") + '</b> ' + esc(x.text) +
+           ' <span class="fix">' + esc(x.fix) + '</span>' +
+           (x.action === "clean" ? ' <button class="mini" data-clean="1">清洗转写稿</button>' : '') + '</li>';
+    });
     h += "</ul></div>";
   }
 
@@ -4415,9 +4442,14 @@ $("clean-apply").addEventListener("click", function(){
   LAST_CLEAN = { map: map, log: out.log, stats: out.stats };
   $("clean-panel").hidden = true;
   $("import-status").textContent = "已清洗：" + out.stats.before + " → " + out.stats.after + " 字（" +
-    out.stats.linesBefore + " → " + out.stats.linesAfter + " 行），可以点「分拣并跑」。";
+    out.stats.linesBefore + " → " + out.stats.linesAfter + " 行）" + (LAST ? "，已按清洗稿重跑。" : "，可以点「分拣并跑」。");
+  if (LAST) setTimeout(function(){ $("run").click(); }, 0);   // 跑过就自动复跑，不让体检停在旧稿上
 });
 $("clean-cancel").addEventListener("click", function(){ $("clean-panel").hidden = true; });
+$("result").addEventListener("click", function(e){
+  const cb = (e.target && e.target.closest) ? e.target.closest("[data-clean]") : null;
+  if (cb){ $("import-clean").click(); return; }
+});
 
 $("run").addEventListener("click", () => {
   const btn = $("run"), label = btn.textContent;
