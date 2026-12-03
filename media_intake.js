@@ -140,6 +140,78 @@ var MEDIA = (function () {
     });
   }
 
+  // ---------- 分段定位（SEGMENT）：只做「哪一段在说话」，不转文字
+  var SEGMENT = (function () {
+    function r3(n) { return Math.round(n * 1000) / 1000; }
+    function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+    function fmtTime(sec) {
+      sec = Math.max(0, Number(sec) || 0);
+      var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+      return (h ? pad2(h) + ":" : "") + pad2(m) + ":" + pad2(s);
+    }
+
+    // 每帧 RMS（0..1）。输入是解码后的单声道 Float32Array。
+    function envelope(chan, sampleRate, frameMs) {
+      frameMs = frameMs || 50;
+      var per = Math.max(1, Math.round((sampleRate || 8000) * frameMs / 1000));
+      var n = Math.ceil(chan.length / per);
+      var out = new Array(n);
+      for (var f = 0; f < n; f++) {
+        var s = f * per, e = Math.min(chan.length, s + per), sum = 0;
+        for (var i = s; i < e; i++) { var v = chan[i]; sum += v * v; }
+        out[f] = e > s ? Math.sqrt(sum / (e - s)) : 0;
+      }
+      return out;
+    }
+
+    // peaks：每帧 RMS；返回 [{start,end,dur}]，单位秒。
+    function detect(peaks, opts) {
+      opts = opts || {};
+      var frameMs = opts.frameMs || 50;
+      var thr = opts.threshold == null ? 0.02 : opts.threshold;
+      var minDur = opts.minDur == null ? 0.6 : opts.minDur;
+      var maxGap = opts.maxGap == null ? 0.35 : opts.maxGap;
+      var pad = opts.pad == null ? 0.15 : opts.pad;
+      var total = peaks.length * frameMs / 1000;
+
+      var raw = [], start = -1;
+      for (var i = 0; i < peaks.length; i++) {
+        var on = (peaks[i] || 0) >= thr;
+        if (on && start < 0) start = i;
+        if (!on && start >= 0) { raw.push([start * frameMs / 1000, i * frameMs / 1000]); start = -1; }
+      }
+      if (start >= 0) raw.push([start * frameMs / 1000, total]);
+
+      var merged = [];
+      raw.forEach(function (seg) {
+        var last = merged[merged.length - 1];
+        if (last && seg[0] - last[1] <= maxGap) last[1] = seg[1];
+        else merged.push([seg[0], seg[1]]);
+      });
+
+      var out = [];
+      merged.forEach(function (seg) {
+        var s = Math.max(0, seg[0] - pad), e = Math.min(total, seg[1] + pad);
+        var prev = out[out.length - 1];
+        if (prev && s < prev.end) s = prev.end;          // 留白不让相邻段重叠
+        if (e - s < minDur) return;
+        out.push({ start: r3(s), end: r3(e), dur: r3(e - s) });
+      });
+      return out;
+    }
+
+    function toCsv(segs) {
+      var rows = ["段号,起,止,时长(秒)"];
+      (segs || []).forEach(function (s, i) {
+        rows.push([i + 1, fmtTime(s.start), fmtTime(s.end), Number(s.dur).toFixed(2)].join(","));
+      });
+      return rows.join("\n") + "\n";
+    }
+
+    return { fmtTime: fmtTime, envelope: envelope, detect: detect, toCsv: toCsv };
+  })();
+
   return {
     VERSION: VERSION,
     extOf: extOf,
@@ -148,7 +220,8 @@ var MEDIA = (function () {
     formatBytes: formatBytes,
     videoCard: videoCard,
     audioCard: audioCard,
-    probe: probe
+    probe: probe,
+    SEGMENT: SEGMENT
   };
 })();
 

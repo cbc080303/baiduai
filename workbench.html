@@ -82,6 +82,10 @@
   #clean-map input{max-width:200px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:8px;background:var(--card);color:var(--ink);font-size:16px}
   button.mini{padding:3px 10px;border:1px solid var(--line-strong);border-radius:999px;background:var(--card);color:var(--accent);font-size:13px;line-height:1.6;cursor:pointer}
   button.mini:hover{border-color:var(--accent)}
+  .video-out{white-space:pre-wrap}
+  .seg-list{display:grid;gap:6px;margin:10px 0}
+  .seg{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+  .seg .mono{min-width:52px}
   /* 输入区：粘进来先说清“认成了什么”，再让人按下去跑 */
   .peek{margin:8px 0 0;padding-left:10px;border-left:3px solid var(--line-strong);font-size:12.5px;color:var(--muted);line-height:1.7}
   .peek:empty{display:none}
@@ -468,7 +472,8 @@
       <input type="file" id="video-files" accept=".vtt,.srt,.sbv,.mp4,.mov,.mkv,.webm,.m4a,.mp3,.wav" multiple hidden>
       <span class="status" id="video-status" role="status" aria-live="polite"></span>
     </div>
-    <pre class="video-out" id="video-out" hidden></pre>
+    <div class="video-out" id="video-out" hidden></div>
+    <audio id="seg-audio" preload="none" hidden></audio>
   </div>
 
   <div class="card rec" id="rec" style="grid-column:1/-1">
@@ -2853,6 +2858,78 @@ var MEDIA = (function () {
     });
   }
 
+  // ---------- 分段定位（SEGMENT）：只做「哪一段在说话」，不转文字
+  var SEGMENT = (function () {
+    function r3(n) { return Math.round(n * 1000) / 1000; }
+    function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
+    function fmtTime(sec) {
+      sec = Math.max(0, Number(sec) || 0);
+      var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+      return (h ? pad2(h) + ":" : "") + pad2(m) + ":" + pad2(s);
+    }
+
+    // 每帧 RMS（0..1）。输入是解码后的单声道 Float32Array。
+    function envelope(chan, sampleRate, frameMs) {
+      frameMs = frameMs || 50;
+      var per = Math.max(1, Math.round((sampleRate || 8000) * frameMs / 1000));
+      var n = Math.ceil(chan.length / per);
+      var out = new Array(n);
+      for (var f = 0; f < n; f++) {
+        var s = f * per, e = Math.min(chan.length, s + per), sum = 0;
+        for (var i = s; i < e; i++) { var v = chan[i]; sum += v * v; }
+        out[f] = e > s ? Math.sqrt(sum / (e - s)) : 0;
+      }
+      return out;
+    }
+
+    // peaks：每帧 RMS；返回 [{start,end,dur}]，单位秒。
+    function detect(peaks, opts) {
+      opts = opts || {};
+      var frameMs = opts.frameMs || 50;
+      var thr = opts.threshold == null ? 0.02 : opts.threshold;
+      var minDur = opts.minDur == null ? 0.6 : opts.minDur;
+      var maxGap = opts.maxGap == null ? 0.35 : opts.maxGap;
+      var pad = opts.pad == null ? 0.15 : opts.pad;
+      var total = peaks.length * frameMs / 1000;
+
+      var raw = [], start = -1;
+      for (var i = 0; i < peaks.length; i++) {
+        var on = (peaks[i] || 0) >= thr;
+        if (on && start < 0) start = i;
+        if (!on && start >= 0) { raw.push([start * frameMs / 1000, i * frameMs / 1000]); start = -1; }
+      }
+      if (start >= 0) raw.push([start * frameMs / 1000, total]);
+
+      var merged = [];
+      raw.forEach(function (seg) {
+        var last = merged[merged.length - 1];
+        if (last && seg[0] - last[1] <= maxGap) last[1] = seg[1];
+        else merged.push([seg[0], seg[1]]);
+      });
+
+      var out = [];
+      merged.forEach(function (seg) {
+        var s = Math.max(0, seg[0] - pad), e = Math.min(total, seg[1] + pad);
+        var prev = out[out.length - 1];
+        if (prev && s < prev.end) s = prev.end;          // 留白不让相邻段重叠
+        if (e - s < minDur) return;
+        out.push({ start: r3(s), end: r3(e), dur: r3(e - s) });
+      });
+      return out;
+    }
+
+    function toCsv(segs) {
+      var rows = ["段号,起,止,时长(秒)"];
+      (segs || []).forEach(function (s, i) {
+        rows.push([i + 1, fmtTime(s.start), fmtTime(s.end), Number(s.dur).toFixed(2)].join(","));
+      });
+      return rows.join("\n") + "\n";
+    }
+
+    return { fmtTime: fmtTime, envelope: envelope, detect: detect, toCsv: toCsv };
+  })();
+
   return {
     VERSION: VERSION,
     extOf: extOf,
@@ -2861,7 +2938,8 @@ var MEDIA = (function () {
     formatBytes: formatBytes,
     videoCard: videoCard,
     audioCard: audioCard,
-    probe: probe
+    probe: probe,
+    SEGMENT: SEGMENT
   };
 })();
 
@@ -4544,14 +4622,97 @@ function importMany(items){
   if ($("tr-input").value.trim() && $("todo-input").value.trim()) $("run").click();
 }
 
+// ---------- 音视频分段：只标「哪一段在说话」，不转文字；解码与计算全在本机，零网络
+let SEG_AUDIO = null, SEG_URL = null, SEG_LIST = [];
+async function analyseAudio(f){
+  const AC = (typeof window !== "undefined") && (window.AudioContext || window.webkitAudioContext);
+  if (!AC) return null;
+  try {
+    const buf = await f.arrayBuffer();
+    const ctx = new AC();
+    const audio = await ctx.decodeAudioData(buf);
+    const peaks = MEDIA.SEGMENT.envelope(audio.getChannelData(0), audio.sampleRate, 50);
+    const segs = MEDIA.SEGMENT.detect(peaks, {});
+    try { ctx.close(); } catch (e) {}
+    if (SEG_URL) { try { URL.revokeObjectURL(SEG_URL); } catch (e) {} }
+    SEG_URL = URL.createObjectURL(f);
+    SEG_AUDIO = $("seg-audio");
+    if (SEG_AUDIO){ SEG_AUDIO.src = SEG_URL; try { SEG_AUDIO.load(); } catch (e) {} }
+    return { segs: segs, total: audio.duration };
+  } catch (e) {
+    return null;   // 编码不支持就如实退回素材卡，不假装能切
+  }
+}
+
+function renderSegments(name, segs, total, cardsText){
+  SEG_LIST = segs || [];
+  const out = $("video-out"), vs = $("video-status");
+  if (!out) return;
+  const head = cardsText ? ('<span class="mono">' + esc(cardsText) + "</span>\n") : "";
+  if (!SEG_LIST.length){
+    out.hidden = false;
+    out.innerHTML = head + '<p class="hint">' + esc(name) + "：没切出可用段（全程静音或都太短）。本页不把音轨转成文字。</p>";
+    if (vs) vs.textContent = "没切出可用段";
+    return;
+  }
+  let h = head + '<p class="hint">' + esc(name) + "：切出 <b>" + SEG_LIST.length + "</b> 段，总长 " +
+    MEDIA.SEGMENT.fmtTime(Math.round(total)) + "。点「播放」听这一段，点「插入」把它做成一待质检的行。本页不转文字。</p>";
+  h += '<div class="seg-list">';
+  SEG_LIST.forEach(function(s, i){
+    h += '<div class="seg"><span class="mono">#' + (i + 1) + "</span><span>" +
+      MEDIA.SEGMENT.fmtTime(s.start) + "–" + MEDIA.SEGMENT.fmtTime(s.end) +
+      '</span><span class="mono">' + s.dur.toFixed(1) + "s</span>" +
+      '<button class="mini" data-seg-play="' + i + '">播放</button>' +
+      '<button class="mini" data-seg-insert="' + i + '">插入</button></div>';
+  });
+  h += '</div><div class="row"><button class="mini" data-seg-csv="1">导出分段 CSV</button></div>';
+  out.hidden = false;
+  out.innerHTML = h;
+  if (vs) vs.textContent = "已切出 " + SEG_LIST.length + " 段（不转文字）";
+}
+
+function playSeg(i){
+  const s = SEG_LIST[i];
+  if (!s || !SEG_AUDIO) return;
+  SEG_AUDIO.currentTime = s.start;
+  SEG_AUDIO.ontimeupdate = function(){
+    if (SEG_AUDIO.currentTime >= s.end){ SEG_AUDIO.pause(); SEG_AUDIO.ontimeupdate = null; }
+  };
+  const pr = SEG_AUDIO.play();
+  if (pr && pr.catch) pr.catch(function(){});
+}
+
+function insertSeg(i){
+  const s = SEG_LIST[i];
+  if (!s) return;
+  const ta = $("tr-input");
+  if (!ta) return;
+  const line = "（发言人）：";
+  ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, "") + "\n" : "") + line;
+  ta.focus();
+  $("status").textContent = "已插入第 " + (i + 1) + " 段（" + MEDIA.SEGMENT.fmtTime(s.start) + "）占位：" +
+    "把「（发言人）」改成真名，再写这段的要点。";
+}
+
+$("video-out").addEventListener("click", function(e){
+  const t = (e.target && e.target.closest) ? e.target.closest("[data-seg-play],[data-seg-insert],[data-seg-csv]") : null;
+  if (!t) return;
+  if (t.hasAttribute("data-seg-play")) playSeg(+t.getAttribute("data-seg-play"));
+  else if (t.hasAttribute("data-seg-insert")) insertSeg(+t.getAttribute("data-seg-insert"));
+  else download("音频分段.csv", MEDIA.SEGMENT.toCsv(SEG_LIST), "text/csv");
+});
+
 // 录像与音频读元信息生成素材卡；字幕解析成转录；其余文本照旧分拣
 async function intakeFiles(fs){
-  const items = [], cards = [];
+  const items = [], cards = [], segPacks = [];
   for (const f of (fs || [])){
     const k = MEDIA.kindOf(f.name, "");
     if (k.kind === "video" || k.kind === "audio"){
       const meta = await MEDIA.probe(f, {kind: k.kind});
       cards.push(k.kind === "video" ? MEDIA.videoCard(meta) : MEDIA.audioCard(meta));
+      if ($("video-status")) $("video-status").textContent = "正在本机分析 " + f.name + " 的停顿分段…";
+      const seg = await analyseAudio(f);
+      if (seg) segPacks.push({name: f.name, segs: seg.segs, total: seg.total});
       continue;
     }
     const text = await readFile(f);
@@ -4571,6 +4732,10 @@ async function intakeFiles(fs){
   }
   if (cards.length){
     const out = $("video-out"), vs = $("video-status");
+    if (segPacks.length){
+      renderSegments(segPacks[0].name, segPacks[0].segs, segPacks[0].total, cards.join("\n\n"));
+      return;
+    }
     if (out){ out.hidden = false; out.textContent = cards.join("\n\n"); }
     if (vs) vs.textContent = "已读出 " + cards.length + " 份素材的信息（本页不把音轨转成文字）";
   }
